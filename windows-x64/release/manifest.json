@@ -36,17 +36,17 @@
     {
       "path": "bin/libEGL.dll",
       "size": 204800,
-      "sha256": "90f1bb9c971da6bbd66bc5a64b9501b565517d68ee38f58d46dfa44baafe65f1"
+      "sha256": "010cacf66a1a6a73308098f4d65ff29f0cf93fe3eda142fdcac2df175239c794"
     },
     {
       "path": "bin/libGLESv2.dll",
       "size": 6746112,
-      "sha256": "21e1fc510f9d82b44e6cd3fc9352ad1435b32dfa9b0899fce42adfaa0afdfd69"
+      "sha256": "b7cca9a6f479c3204af1881b2bb9fa2f16b50846409b488c277c00c50d068c7e"
     },
     {
       "path": "bin/vulkan-1.dll",
       "size": 694784,
-      "sha256": "2332879d770f3e74a5da0b168a9b778f2f64d5dde78845eb1a49c99e014440db"
+      "sha256": "1c83f041d84d3032de920ba5315edc4245e76b1f6bceac0eacf10dd0211cdf18"
     },
     {
       "path": "lib/libEGL.dll.lib",
@@ -58,5 +58,33 @@
       "size": 411662,
       "sha256": "44c5b71f00b4f51e3a2c3f0262806afcadc59698c2a9ac743cac0d1a0b78fc21"
     }
-  ]
+  ],
+  "source_patches": [
+    {
+      "path": "tools/patches/uniform-precision-relaxed.patch",
+      "sha256": "e3b01f918d4cdaf9f8f8e3a78f06d514456e8263e30aff4ff1a33b95165767a3"
+    }
+  ],
+  "toolchain": {
+    "visual_studio": {
+      "path": "C:\\Program Files\\Microsoft Visual Studio\\18\\Professional",
+      "version": "18.8.12023.21"
+    },
+    "msvc": {
+      "path": "C:\\Program Files\\Microsoft Visual Studio\\18\\Professional\\VC\\Tools\\MSVC\\14.51.36231",
+      "version": "14.51.36231"
+    },
+    "cl": {
+      "path": "C:\\Program Files\\Microsoft Visual Studio\\18\\Professional\\VC\\Tools\\MSVC\\14.51.36231\\bin\\Hostx64\\x64\\cl.exe",
+      "version": "19.51.36252.0"
+    },
+    "windows_sdk": {
+      "path": "C:\\Program Files (x86)\\Windows Kits\\10",
+      "version": "10.0.28000.0"
+    },
+    "d3dcompiler_47": {
+      "path": "C:\\Program Files (x86)\\Windows Kits\\10\\Redist\\D3D\\x64\\d3dcompiler_47.dll",
+      "version": "10.0.28000.2114 (WinBuild.160101.0800)"
+    }
+  }
 }

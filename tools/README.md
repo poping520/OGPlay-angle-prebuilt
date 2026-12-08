@@ -34,6 +34,63 @@ Chromium Clang 路径及完整版本，`xcode.version/build` 为 Xcode 版本与
 `macos_sdk.path/version` 为实际 SDK，`macos_deployment_target` 为编译命令中的最低
 macOS 版本。打包时保留这些字段并校验格式；旧 schema 1 清单仍可复验，已有字段不变。
 
+## Windows x64 Release
+
+按 [ANGLE 构建说明](https://chromium.googlesource.com/angle/angle/+/c24d9971269a878a221238a5923abdcc933fa2e9/doc/DevSetup.md)
+和 [Chromium Windows 说明](https://chromium.googlesource.com/chromium/src/+/main/docs/windows_build_instructions.md)
+安装 Visual Studio 的 Desktop development with C++、MSVC x64/x86 与 MFC/ATL 组件，
+以及固定依赖 `angle/build/vs_toolchain.py` 要求的 Windows SDK（含 Debugging Tools）。
+本次使用 VS 2026、Windows SDK 10.0.28000.0；不下载 Google 内部工具链，也不升级 ANGLE。
+缺少需要管理员权限安装的组件时停止，列出缺失项。
+
+以下命令使用 PowerShell；已有可用的 depot_tools 和固定提交的 `angle/` 可复用。
+从零准备时先设置 Git，再 clone；Git 配置也应作用于 gclient 创建的依赖仓库。
+
+```powershell
+git config --global core.autocrlf false
+git config --global core.filemode false
+git config --global core.longpaths true
+$env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'
+git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git .local/depot_tools
+$env:PATH = "$PWD\.local\depot_tools;$env:PATH"
+# 首次初始化 depot_tools 使用 cmd，以完成 Windows 专用工具引导。
+cmd /c gclient
+git clone https://chromium.googlesource.com/angle/angle.git angle
+git -C angle checkout c24d9971269a878a221238a5923abdcc933fa2e9
+python tools/build_angle.py all --platform windows --depot-tools .local/depot_tools
+
+# 复用公共许可证；暂存副本已存在时先复验，不覆盖。
+New-Item -ItemType Directory -Force .local/angle-sdk
+Copy-Item -Recurse licenses .local/angle-sdk/licenses
+python tools/package_angle_sdk.py verify-licenses --licenses .local/angle-sdk/licenses
+python tools/package_angle_sdk.py package --build angle/out/ogplay
+python tools/package_angle_sdk.py verify --sdk .local/angle-sdk/windows-x64/release
+python tools/package_angle_sdk.py verify-headers
+python tools/package_angle_sdk.py verify-licenses
+```
+
+GN 参数保持脚本原值：MSVC（`is_clang=false`）、`use_custom_libcxx=false`、
+D3D11 + Vulkan、关闭 SwiftShader、`use_siso=false`。Windows 的补丁列表只有
+`patches/uniform-precision-relaxed.patch`，清单 `source_patches` 记录路径及 SHA-256。
+复验后才替换仓库 `windows-x64/release`；默认无 PDB，公共头、许可证和其他平台不随之更新。
+跳过 `package-licenses`。构建验证会核对实际 SDK 的许可证与公共
+`Microsoft-Windows-SDK.rtf` 逐字节一致，并确认输出的 `d3dcompiler_47.dll` 来自该 SDK；
+不一致即停止，不更新公共许可证。
+
+清单保持 schema 1，`toolchain` 与 Apple 平台一样使用嵌套的 `path` / `version` 字段：
+`visual_studio` 为 VS 安装路径及安装版本，`msvc` 为实际工具集目录及版本，`cl` 为实际
+`cl.exe` 路径及文件版本，`windows_sdk` 为实际 SDK 根及版本，`d3dcompiler_47` 为 SDK
+来源 DLL 路径及文件版本。信息从 GN 生成的编译器、环境和 VS Installer 读取，打包时保留。
+旧 schema 1 包缺少工具链字段时仍可复验；新字段存在时必须完整。
+
+重编时保留旧包，使用同一 `dumpbin /dependents /exports /headers` 比较核心 DLL 的
+依赖、导出符号集合、机器类型及子系统，并记录文件大小与运行时 DLL 文件版本。
+另外核对实际编译命令的精度宏值为 0，以及 `ProgramLinkedResources.cpp` 的 Ninja 重编记录。
+若复用搬迁过的旧输出且日志只有链接、没有 C++ 编译，先运行
+`ninja -C angle/out/ogplay -t clean`，再运行
+`python tools/build_angle.py build --platform windows --depot-tools <path>`，
+不要仅凭链接成功认定头文件补丁已进入产物。
+
 ## macOS Release
 
 使用已安装且由 `xcode-select` 选择的 Xcode。Chromium 的 SDK/Xcode 检查不作绕过；

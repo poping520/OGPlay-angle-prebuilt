@@ -375,6 +375,17 @@ def verify_build_metadata(manifest: dict) -> None:
                 raise RuntimeError("invalid or duplicate source patch metadata")
             seen.add(path)
     platform_name = manifest.get("platform")
+    if "toolchain" in manifest and platform_name == "windows":
+        toolchain = manifest["toolchain"]
+        if not isinstance(toolchain, dict):
+            raise RuntimeError("Windows toolchain metadata must be an object")
+        for name in ("visual_studio", "msvc", "cl", "windows_sdk", "d3dcompiler_47"):
+            entry = toolchain.get(name)
+            if not isinstance(entry, dict) or any(
+                not isinstance(entry.get(field), str) or not entry[field].strip()
+                for field in ("path", "version")
+            ):
+                raise RuntimeError(f"Windows toolchain metadata is missing {name} fields")
     if platform_name == "ios" and ("toolchain" not in manifest or "source_patches" not in manifest):
         raise RuntimeError("iOS manifest requires toolchain and source_patches")
     if "toolchain" in manifest and platform_name in {"macos", "ios"}:
@@ -493,6 +504,26 @@ def self_test() -> int:
         assert manifest.get("shared_headers") == "include"
         assert not (sdk / "include").exists()
         assert all(not str(entry["path"]).startswith("include/") for entry in manifest["files"])
+        windows_toolchain = {
+            name: {"path": f"C:/{name}", "version": "1.2.3.4"}
+            for name in ("visual_studio", "msvc", "cl", "windows_sdk", "d3dcompiler_47")
+        }
+        windows_build = read_json(build / BUILD_MANIFEST)
+        windows_build["toolchain"] = windows_toolchain
+        (build / BUILD_MANIFEST).write_text(json.dumps(windows_build), encoding="utf-8")
+        shutil.rmtree(sdk)
+        sdk = package_sdk(build, root / "sdk", False)
+        assert verify_sdk(sdk)["toolchain"] == windows_toolchain
+        # Verification must accept old schema-1 packages and reject partial new metadata.
+        verify_build_metadata({**manifest, "toolchain": windows_toolchain})
+        for name in windows_toolchain:
+            invalid = {**windows_toolchain, name: {"path": "C:/missing-version"}}
+            try:
+                verify_build_metadata({**manifest, "toolchain": invalid})
+            except RuntimeError as error:
+                assert name in str(error)
+            else:
+                raise AssertionError(f"incomplete Windows {name} metadata unexpectedly verified")
         (sdk / "bin" / "libEGL.dll").write_bytes(b"corrupt")
         try:
             verify_sdk(sdk)

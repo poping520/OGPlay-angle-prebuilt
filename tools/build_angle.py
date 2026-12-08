@@ -249,6 +249,53 @@ def apple_toolchain(
     }
 
 
+def windows_toolchain(output: Path) -> dict:
+    # Read the generated build, rather than guessing which installed VS/SDK won.
+    ninja = (output / "toolchain.ninja").read_text(encoding="utf-8")
+    match = re.search(r'-- "([^"\n]+[\\/]cl\.exe)" /c', ninja)
+    if match is None:
+        raise RuntimeError("cannot determine MSVC compiler from toolchain.ninja")
+    compiler = Path(match.group(1))
+    msvc = compiler.parents[3]
+    vs = msvc.parents[3]
+    environment = dict(item.split("=", 1) for item in
+                       (output / "environment.x64").read_text(encoding="utf-8").split("\0")
+                       if "=" in item)
+    sdk_include = next((Path(item) for item in environment["INCLUDE"].split(";")
+                        if re.search(r'[\\/]include[\\/]\d+\.\d+\.\d+\.\d+[\\/]ucrt$',
+                                     item, re.IGNORECASE)), None)
+    if sdk_include is None:
+        raise RuntimeError("cannot determine Windows SDK from build environment")
+    sdk_version = sdk_include.parent.name
+    sdk = sdk_include.parents[2]
+    d3d = sdk / "Redist/D3D/x64/d3dcompiler_47.dll"
+    license_path = sdk / "Licenses" / sdk_version / "sdk_license.rtf"
+    if license_path.read_bytes() != (REPOSITORY_ROOT / "licenses/Microsoft-Windows-SDK.rtf").read_bytes():
+        raise RuntimeError("Windows SDK license differs from the shared license; stop before packaging")
+    if d3d.read_bytes() != (output / "d3dcompiler_47.dll").read_bytes():
+        raise RuntimeError("built d3dcompiler_47.dll differs from the selected Windows SDK")
+
+    def capture(command: Sequence[str]) -> str:
+        return subprocess.check_output(command, text=True, encoding="utf-8").strip()
+
+    def file_version(path: Path) -> str:
+        literal = str(path).replace("'", "''")
+        return capture(["powershell.exe", "-NoProfile", "-Command",
+                        f"(Get-Item -LiteralPath '{literal}').VersionInfo.FileVersion"])
+
+    vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
+    installations = json.loads(capture([str(vswhere), "-all", "-format", "json", "-utf8"]))
+    installation = next(item for item in installations
+                        if Path(item["installationPath"]).resolve() == vs.resolve())
+    return {
+        "visual_studio": {"path": str(vs), "version": installation["installationVersion"]},
+        "msvc": {"path": str(msvc), "version": msvc.name},
+        "cl": {"path": str(compiler), "version": file_version(compiler)},
+        "windows_sdk": {"path": str(sdk), "version": sdk_version},
+        "d3dcompiler_47": {"path": str(d3d), "version": file_version(d3d)},
+    }
+
+
 def expected_artifact_groups(platform_name: str) -> tuple[tuple[str, ...], ...]:
     if platform_name == "windows":
         return (
@@ -506,7 +553,8 @@ def main() -> int:
         write_manifest(
             output, platform_name, target_cpu, configuration, commit, gn_args, artifacts,
             apple_toolchain(output, env, depot_tools, platform_name)
-            if platform_name in {"macos", "ios"} else None,
+            if platform_name in {"macos", "ios"} else
+            windows_toolchain(output) if platform_name == "windows" else None,
         )
     return 0
 
