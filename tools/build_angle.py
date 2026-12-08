@@ -9,10 +9,12 @@ import json
 import os
 from pathlib import Path
 import platform as host_platform
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Iterable, Sequence
 
 from android_exports import verify_android_exports
@@ -24,6 +26,7 @@ DEFAULT_OUTPUT = DEFAULT_SOURCE / "out" / "ogplay"
 TARGETS = ("libEGL", "libGLESv2")
 PINNED_ANGLE_COMMIT = "c24d9971269a878a221238a5923abdcc933fa2e9"
 ANDROID_PATCH = REPOSITORY_ROOT / "tools/patches/android-private-runtime.patch"
+UNIFORM_PRECISION_PATCH = REPOSITORY_ROOT / "tools/patches/uniform-precision-relaxed.patch"
 
 
 def detect_platform() -> str:
@@ -45,7 +48,9 @@ def detect_target_cpu() -> str:
     raise RuntimeError(f"unsupported host CPU: {machine}")
 
 
-def gn_args_for(platform_name: str, target_cpu: str, debug: bool) -> tuple[str, ...]:
+def gn_args_for(
+    platform_name: str, target_cpu: str, debug: bool, ios_deployment_target: str = "14.0"
+) -> tuple[str, ...]:
     args = {
         "angle_build_tests": "false",
         "angle_enable_cl": "false",
@@ -81,6 +86,26 @@ def gn_args_for(platform_name: str, target_cpu: str, debug: bool) -> tuple[str, 
             "is_clang": "true",
             "use_siso": "false",
         })
+    elif platform_name == "ios":
+        if target_cpu != "arm64":
+            raise ValueError("iOS SDK currently supports only arm64 devices")
+        if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", ios_deployment_target) or not (
+            (14, 0, 0) <= tuple(map(int, (ios_deployment_target + ".0").split(".")[:3])) <= (16, 0, 0)
+        ):
+            raise ValueError("iOS deployment target must be between 14.0 and 16.0")
+        args.update({
+            "target_os": json.dumps("ios"),
+            "target_environment": json.dumps("device"),
+            "ios_deployment_target": json.dumps(ios_deployment_target),
+            "ios_enable_code_signing": "false",
+            "angle_enable_metal": "true",
+            "angle_enable_vulkan": "false",
+            "angle_enable_swiftshader": "false",
+            "angle_enable_cgl": "false",
+            "angle_enable_gl_desktop_backend": "false",
+            "is_clang": "true",
+            "use_system_xcode": "true",
+        })
     elif platform_name == "linux":
         args.update({
             "angle_enable_swiftshader": "true",
@@ -112,6 +137,9 @@ def gclient_sync_command(
     command = [gclient, "sync", "--no-history"]
     if platform_name == "android":
         command.append("--deps=android")
+    elif platform_name == "ios":
+        # --deps replaces the host list; mac supplies the host GN binary.
+        command.append("--deps=mac,ios")
     if jobs:
         command.append(f"--jobs={jobs}")
     return command
@@ -159,16 +187,66 @@ def verify_checkout(source: Path) -> str:
     return actual
 
 
-def prepare_android_patch(source: Path, env: dict[str, str], dry_run: bool) -> None:
+def patches_for(platform_name: str) -> tuple[Path, ...]:
+    return (UNIFORM_PRECISION_PATCH, ANDROID_PATCH) if platform_name == "android" else (
+        UNIFORM_PRECISION_PATCH,
+    )
+
+
+def source_patch_manifest(platform_name: str) -> list[dict[str, str]]:
+    return [{
+        "path": patch.relative_to(REPOSITORY_ROOT).as_posix(),
+        "sha256": hashlib.sha256(patch.read_bytes()).hexdigest(),
+    } for patch in patches_for(platform_name)]
+
+
+def prepare_patch(source: Path, patch: Path, env: dict[str, str], dry_run: bool) -> None:
     # Reverse-check makes repeated configure/build/verify invocations idempotent.
     reverse = subprocess.run(
-        ["git", "apply", "--reverse", "--check", str(ANDROID_PATCH)],
+        ["git", "apply", "--reverse", "--check", str(patch)],
         cwd=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     if reverse.returncode == 0:
+        print(f"patch already applied: {patch.name}")
         return
-    run(["git", "apply", "--check", str(ANDROID_PATCH)], source, env, dry_run)
-    run(["git", "apply", str(ANDROID_PATCH)], source, env, dry_run)
+    run(["git", "apply", "--check", str(patch)], source, env, dry_run)
+    run(["git", "apply", str(patch)], source, env, dry_run)
+
+
+def apple_toolchain(
+    output: Path, env: dict[str, str], depot_tools: Path | None, platform_name: str
+) -> dict:
+    def capture(command: Sequence[str], cwd: Path = output) -> str:
+        return subprocess.check_output(
+            command, cwd=cwd, env=env, text=True, encoding="utf-8"
+        ).strip()
+
+    commands = capture([resolve_tool("ninja", depot_tools), "-t", "commands", "libGLESv2"])
+    command = next(line for line in commands.splitlines() if "ProgramLinkedResources.cpp" in line)
+    arguments = shlex.split(command)
+    compiler = next(arg for arg in arguments
+                    if arg.endswith("third_party/llvm-build/Release+Asserts/bin/clang++"))
+    compiler_path = (output / compiler).resolve()
+    sdk_name = "iphoneos" if platform_name == "ios" else "macosx"
+    minimum = re.search(r"-m(?:macosx?|iphoneos)-version-min=([\d.]+)", command)
+    if minimum is None:
+        minimum = re.search(r"-target\s+\S+-apple-(?:macos(?:x)?|ios)([\d.]+)", command)
+    if minimum is None:
+        raise RuntimeError("cannot determine deployment target from compile command")
+    sdk_path = (output / arguments[arguments.index("-isysroot") + 1]).resolve()
+    if sdk_path != Path(capture(["xcrun", "--sdk", sdk_name, "--show-sdk-path"])).resolve():
+        raise RuntimeError("compile command uses a different Apple SDK than xcrun")
+    xcode = capture(["xcodebuild", "-version"]).splitlines()
+    return {
+        "clang": {"path": str(compiler_path), "version": capture([str(compiler_path), "--version"])},
+        "xcode": {"version": xcode[0].removeprefix("Xcode "),
+                  "build": xcode[1].removeprefix("Build version ")},
+        ("iphoneos_sdk" if platform_name == "ios" else "macos_sdk"): {
+            "path": str(sdk_path),
+            "version": capture(["xcrun", "--sdk", sdk_name, "--show-sdk-version"]),
+        },
+        f"{platform_name}_deployment_target": minimum.group(1),
+    }
 
 
 def expected_artifact_groups(platform_name: str) -> tuple[tuple[str, ...], ...]:
@@ -190,6 +268,12 @@ def expected_artifact_groups(platform_name: str) -> tuple[tuple[str, ...], ...]:
 
 
 def verify_artifacts(output: Path, platform_name: str) -> tuple[str, ...]:
+    if platform_name == "ios":
+        frameworks = tuple(f"{name}.framework" for name in TARGETS)
+        for name, framework in zip(TARGETS, frameworks):
+            if not all((output / framework / file).is_file() for file in (name, "Info.plist")):
+                raise RuntimeError(f"ANGLE framework is incomplete: {output / framework}")
+        return frameworks
     artifacts: list[str] = []
     missing: list[str] = []
     for alternatives in expected_artifact_groups(platform_name):
@@ -216,6 +300,7 @@ def write_manifest(
     commit: str,
     gn_args: Iterable[str],
     artifacts: Iterable[str],
+    toolchain: dict | None = None,
 ) -> None:
     manifest = {
         "schema_version": 1,
@@ -227,11 +312,9 @@ def write_manifest(
         "targets": list(TARGETS),
         "artifacts": list(artifacts),
     }
-    if platform_name == "android":
-        manifest["source_patches"] = [{
-            "path": str(ANDROID_PATCH.relative_to(REPOSITORY_ROOT)),
-            "sha256": hashlib.sha256(ANDROID_PATCH.read_bytes()).hexdigest(),
-        }]
+    manifest["source_patches"] = source_patch_manifest(platform_name)
+    if toolchain is not None:
+        manifest["toolchain"] = toolchain
     path = output / "ogplay-angle-manifest.json"
     path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"verified ANGLE output; manifest: {path}")
@@ -271,6 +354,55 @@ def self_test() -> int:
     assert expected_artifact_groups("android") == (("libEGL_angle.so",), ("libGLESv2_angle.so",))
     assert "--deps=android" in gclient_sync_command("gclient", 2, "android")
     assert len(PINNED_ANGLE_COMMIT) == 40
+    ios = gn_args_for("ios", "arm64", False)
+    for argument in ('target_os="ios"', 'target_environment="device"',
+                     'ios_deployment_target="14.0"', "ios_enable_code_signing=false",
+                     "angle_enable_metal=true", "angle_enable_vulkan=false",
+                     "angle_enable_swiftshader=false", "angle_enable_gl=false",
+                     "angle_enable_cgl=false"):
+        assert argument in ios
+    assert "--deps=mac,ios" in gclient_sync_command("gclient", None, "ios")
+    assert 'ios_deployment_target="15.0"' in gn_args_for("ios", "arm64", False, "15.0")
+    for cpu, minimum in (("x64", "14.0"), ("arm64", "16.1"), ("arm64", "13.0")):
+        try:
+            gn_args_for("ios", cpu, False, minimum)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsupported iOS target unexpectedly accepted")
+    for platform_name in ("windows", "linux", "macos", "android", "ios"):
+        patches = patches_for(platform_name)
+        assert patches[0] == UNIFORM_PRECISION_PATCH
+        assert (ANDROID_PATCH in patches) == (platform_name == "android")
+        assert len(source_patch_manifest(platform_name)) == len(patches)
+    assert 'target_cpu="x64"' in gn_args_for("macos", "x64", False)
+    with tempfile.TemporaryDirectory(prefix="ogplay-angle-patch-") as temporary:
+        source = Path(temporary)
+        subprocess.run(["git", "init", "-q", str(source)], check=True)
+        feature = source / "src/libANGLE/features.h"
+        feature.parent.mkdir(parents=True)
+        upstream = (
+            "// ENABLED validate that precision for uniforms match between vertex and fragment shaders\n"
+            "// DISABLED allow precision for uniforms to differ between vertex and fragment shaders\n"
+            "#if !defined(ANGLE_PROGRAM_LINK_VALIDATE_UNIFORM_PRECISION)\n"
+            "#    define ANGLE_PROGRAM_LINK_VALIDATE_UNIFORM_PRECISION 1\n"
+            "#endif\n\n#endif  // LIBANGLE_FEATURES_H_\n"
+        )
+        feature.write_text(upstream, encoding="utf-8")
+        env = os.environ.copy()
+        prepare_patch(source, UNIFORM_PRECISION_PATCH, env, True)
+        assert feature.read_text(encoding="utf-8") == upstream
+        prepare_patch(source, UNIFORM_PRECISION_PATCH, env, False)
+        changed = feature.read_bytes()
+        prepare_patch(source, UNIFORM_PRECISION_PATCH, env, False)
+        assert feature.read_bytes() == changed
+        feature.write_text(upstream.replace("VALIDATE_UNIFORM_PRECISION 1", "VALIDATE_UNIFORM_PRECISION 2"), encoding="utf-8")
+        try:
+            prepare_patch(source, UNIFORM_PRECISION_PATCH, env, False)
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            raise AssertionError("conflicting precision patch unexpectedly applied")
     print("ANGLE build driver self-test passed")
     return 0
 
@@ -282,13 +414,14 @@ def parse_args() -> argparse.Namespace:
         choices=("all", "sync", "configure", "build", "verify", "print-config"),
     )
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
-    parser.add_argument("--output", type=Path, help="default: angle/out/ogplay (Android: ogplay-android-arm64)")
+    parser.add_argument("--output", type=Path, help="default: angle/out/ogplay (mobile: ogplay-<platform>-arm64)")
     parser.add_argument("--depot-tools", type=Path)
     parser.add_argument(
-        "--platform", choices=("auto", "windows", "linux", "macos", "android"), default="auto"
+        "--platform", choices=("auto", "windows", "linux", "macos", "android", "ios"), default="auto"
     )
     parser.add_argument("--target-cpu", choices=("auto", "x64", "arm64"), default="auto")
     parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--ios-deployment-target", default="14.0")
     parser.add_argument("--jobs", type=int)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--self-test", action="store_true")
@@ -307,12 +440,14 @@ def main() -> int:
     platform_name = detect_platform() if args.platform == "auto" else args.platform
     target_cpu = args.target_cpu
     if target_cpu == "auto":
-        target_cpu = "arm64" if platform_name == "android" else detect_target_cpu()
-    output_name = "ogplay-android-arm64" if platform_name == "android" else "ogplay"
+        target_cpu = "arm64" if platform_name in {"android", "ios"} else detect_target_cpu()
+    output_name = f"ogplay-{platform_name}-arm64" if platform_name in {"android", "ios"} else "ogplay"
     output = (args.output or source / "out" / output_name).resolve()
     if platform_name == "android" and detect_platform() != "linux":
         raise RuntimeError("Android builds require a Linux host")
-    gn_args = gn_args_for(platform_name, target_cpu, args.debug)
+    if platform_name == "ios" and detect_platform() != "macos":
+        raise RuntimeError("iOS builds require a macOS host with Xcode")
+    gn_args = gn_args_for(platform_name, target_cpu, args.debug, args.ios_deployment_target)
 
     if not (source / "scripts" / "bootstrap.py").is_file():
         raise RuntimeError(f"ANGLE source is missing or incomplete: {source}")
@@ -337,8 +472,9 @@ def main() -> int:
         if not args.dry_run:
             commit = verify_checkout(source)
 
-    if platform_name == "android" and args.action in {"all", "configure", "build", "verify"}:
-        prepare_android_patch(source, env, args.dry_run)
+    if args.action in {"all", "configure", "build", "verify"}:
+        for patch in patches_for(platform_name):
+            prepare_patch(source, patch, env, args.dry_run)
 
     if args.action in {"all", "configure"}:
         gn = resolve_tool("gn", depot_tools)
@@ -346,7 +482,7 @@ def main() -> int:
         run([gn, "gen", str(output), f"--args={' '.join(gn_args)}"], source, env,
             args.dry_run)
 
-    if platform_name == "android" and args.action in {"all", "build", "verify"} and not args.dry_run:
+    if platform_name in {"android", "ios"} and args.action in {"all", "build", "verify"} and not args.dry_run:
         configured = {}
         for line in (output / "args.gn").read_text(encoding="utf-8").splitlines():
             name, separator, value = line.partition("=")
@@ -355,7 +491,7 @@ def main() -> int:
         if any(configured.get(name) != value
                for argument in gn_args
                for name, value in [argument.split("=", 1)]):
-            raise RuntimeError("Android output GN args differ; run configure with the same options first")
+            raise RuntimeError("mobile output GN args differ; run configure with the same options first")
 
     if args.action in {"all", "build"}:
         autoninja = resolve_tool("autoninja", depot_tools)
@@ -368,7 +504,9 @@ def main() -> int:
         artifacts = verify_artifacts(output, platform_name)
         configuration = "debug" if args.debug else "release"
         write_manifest(
-            output, platform_name, target_cpu, configuration, commit, gn_args, artifacts
+            output, platform_name, target_cpu, configuration, commit, gn_args, artifacts,
+            apple_toolchain(output, env, depot_tools, platform_name)
+            if platform_name in {"macos", "ios"} else None,
         )
     return 0
 

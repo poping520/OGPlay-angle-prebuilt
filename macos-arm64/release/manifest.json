@@ -30,7 +30,7 @@
     {
       "path": "bin/libvk_swiftshader.dylib",
       "size": 21241552,
-      "sha256": "13f315a9fed36d05434662546925d58c6ba4006e11b24e78cbffe556d5b3149c"
+      "sha256": "7c04c75c8cc7f47fa9f6b6e602dbb4d85e3a0e70762dbc0e626c6d08f47b0923"
     },
     {
       "path": "bin/vk_swiftshader_icd.json",
@@ -40,12 +40,33 @@
     {
       "path": "lib/libEGL.dylib",
       "size": 103744,
-      "sha256": "73b865fd6a2d4a31e34ba94ea335aeeab5ef69760079f1887aa56c5bdf5f301e"
+      "sha256": "3a129580320aec76ca888020914f730f852d7ea3aa27b0ddc30f8be888c59102"
     },
     {
       "path": "lib/libGLESv2.dylib",
       "size": 8381600,
-      "sha256": "4d732ca1f3adaedfe8b293a8905cb985cc10f7809fa27b536a59a52303cb2e9c"
+      "sha256": "e68437ed8148d37c97bba031268ae5587374a0fdb78f0ee70bed16e3c5977c64"
     }
-  ]
+  ],
+  "source_patches": [
+    {
+      "path": "tools/patches/uniform-precision-relaxed.patch",
+      "sha256": "e3b01f918d4cdaf9f8f8e3a78f06d514456e8263e30aff4ff1a33b95165767a3"
+    }
+  ],
+  "toolchain": {
+    "clang": {
+      "path": "/Users/wangkz/IdeaProjects/OGPlay-angle-prebuilt/angle/third_party/llvm-build/Release+Asserts/bin/clang",
+      "version": "clang version 23.0.0git (https://chromium.googlesource.com/a/external/github.com/llvm/llvm-project 53d18800eda3b7407e53366f27ca78e922c6e0db)\nTarget: arm64-apple-darwin24.6.0\nThread model: posix\nInstalledDir: /Users/wangkz/IdeaProjects/OGPlay-angle-prebuilt/angle/third_party/llvm-build/Release+Asserts/bin"
+    },
+    "xcode": {
+      "version": "26.3",
+      "build": "17C529"
+    },
+    "macos_sdk": {
+      "path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+      "version": "26.2"
+    },
+    "macos_deployment_target": "13.0"
+  }
 }

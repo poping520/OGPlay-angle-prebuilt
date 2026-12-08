@@ -6,11 +6,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import tempfile
 
 from android_exports import verify_android_exports
+from ios_frameworks import verify_ios_framework, version_tuple
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +39,7 @@ LICENSE_SOURCES = (
 WINDOWS_RUNTIME_FILES = ("d3dcompiler_47.dll", "vulkan-1.dll")
 LINUX_RUNTIME_FILES = ("libvk_swiftshader.so", "vk_swiftshader_icd.json")
 MACOS_RUNTIME_FILES = ("libvk_swiftshader.dylib", "vk_swiftshader_icd.json")
+PLATFORMS = ("windows", "linux", "macos", "android", "ios")
 
 # ANGLE's Vulkan backend dlopens the Vulkan loader by basename at runtime. On
 # Linux the OGPlay test executable carries a RUNPATH into the SDK lib/ dir, so
@@ -253,7 +256,10 @@ def package_sdk(
     missing = [name for name in required if name not in build_manifest]
     if missing:
         raise RuntimeError(f"build manifest is missing: {', '.join(missing)}")
+    verify_build_metadata(build_manifest)
     platform_name = str(build_manifest["platform"])
+    if platform_name not in PLATFORMS:
+        raise RuntimeError(f"unsupported SDK platform: {platform_name}")
     target_cpu = str(build_manifest["target_cpu"])
     configuration = str(build_manifest["configuration"])
     destination = destination_root / f"{platform_name}-{target_cpu}" / configuration
@@ -264,11 +270,18 @@ def package_sdk(
         artifacts = build_manifest.get("artifacts")
         if not isinstance(artifacts, list) or not artifacts:
             raise RuntimeError("build manifest has no artifacts")
+        if platform_name == "ios" and set(artifacts) != {"libEGL.framework", "libGLESv2.framework"}:
+            raise RuntimeError("iOS build must contain the two dynamic frameworks")
         for name_value in artifacts:
             name = safe_relative_path(str(name_value))
             if len(name.parts) != 1:
                 raise RuntimeError(f"build artifact must be a file name: {name}")
             artifact = build / name.name
+            if platform_name == "ios":
+                if not artifact.is_dir():
+                    raise RuntimeError(f"build framework is missing: {artifact}")
+                shutil.copytree(artifact, destination / "lib" / name.name)
+                continue
             if not artifact.is_file():
                 raise RuntimeError(f"build artifact is missing: {artifact}")
             copy_file(artifact, destination, artifact_destination(platform_name, name.name))
@@ -311,6 +324,8 @@ def package_sdk(
         }
         if "source_patches" in build_manifest:
             manifest["source_patches"] = build_manifest["source_patches"]
+        if "toolchain" in build_manifest:
+            manifest["toolchain"] = build_manifest["toolchain"]
         write_manifest(destination, manifest)
         verify_sdk(destination)
     except Exception:
@@ -345,15 +360,75 @@ def verify_licenses(licenses: Path) -> dict:
     return manifest
 
 
+def verify_build_metadata(manifest: dict) -> None:
+    # Older schema-1 packages remain readable; validate new metadata when present.
+    if "source_patches" in manifest:
+        patches = manifest["source_patches"]
+        if not isinstance(patches, list) or not patches:
+            raise RuntimeError("source_patches must be a nonempty list")
+        seen = set()
+        for patch in patches:
+            if not isinstance(patch, dict) or not isinstance(patch.get("path"), str):
+                raise RuntimeError("source patch must contain a path and SHA-256")
+            path = safe_relative_path(patch["path"]).as_posix()
+            if path in seen or not re.fullmatch(r"[0-9a-f]{64}", str(patch.get("sha256", ""))):
+                raise RuntimeError("invalid or duplicate source patch metadata")
+            seen.add(path)
+    platform_name = manifest.get("platform")
+    if platform_name == "ios" and ("toolchain" not in manifest or "source_patches" not in manifest):
+        raise RuntimeError("iOS manifest requires toolchain and source_patches")
+    if "toolchain" in manifest and platform_name in {"macos", "ios"}:
+        toolchain = manifest["toolchain"]
+        if not isinstance(toolchain, dict):
+            raise RuntimeError("Apple toolchain metadata must be an object")
+        sdk_key = "iphoneos_sdk" if platform_name == "ios" else "macos_sdk"
+        for name, fields in (("clang", ("path", "version")),
+                             ("xcode", ("version", "build")),
+                             (sdk_key, ("path", "version"))):
+            entry = toolchain.get(name)
+            if not isinstance(entry, dict) or any(
+                not isinstance(entry.get(field), str) or not entry[field].strip()
+                for field in fields
+            ):
+                raise RuntimeError(f"Apple toolchain metadata is missing {name} fields")
+        minimum = str(toolchain.get(f"{platform_name}_deployment_target", ""))
+        if not re.fullmatch(r"\d+(?:\.\d+){1,2}", minimum):
+            raise RuntimeError("Apple toolchain metadata has no valid deployment target")
+        if platform_name == "ios":
+            if not (version_tuple("14.0") <= version_tuple(minimum) <= version_tuple("16.0")):
+                raise RuntimeError("iOS minimum version must be between 14.0 and 16.0")
+            if not re.fullmatch(r"\d+(?:\.\d+){1,2}", toolchain[sdk_key]["version"]):
+                raise RuntimeError("invalid iPhoneOS SDK version")
+            args = manifest.get("gn_args", [])
+            required = {'target_os="ios"', 'target_cpu="arm64"', 'target_environment="device"',
+                        f'ios_deployment_target="{minimum}"', "ios_enable_code_signing=false",
+                        "angle_enable_metal=true", "angle_enable_gl=false", "angle_enable_cgl=false",
+                        "angle_enable_vulkan=false", "angle_enable_swiftshader=false"}
+            if manifest.get("target_cpu") != "arm64" or not required.issubset(args):
+                raise RuntimeError("iOS SDK must use arm64/device Metal-only GN arguments")
+
+
 def verify_sdk(sdk: Path) -> dict:
     manifest = read_json(sdk / SDK_MANIFEST)
     if manifest.get("schema_version") != 1:
         raise RuntimeError("unsupported ANGLE SDK manifest schema")
+    if manifest.get("platform") not in PLATFORMS:
+        raise RuntimeError("unsupported SDK platform")
+    verify_build_metadata(manifest)
     if (sdk / "include").exists():
         raise RuntimeError(
             f"platform SDK must not embed include/; use shared headers instead: {sdk / 'include'}"
         )
     declared = verify_manifest_files(sdk, manifest.get("files"))
+    if manifest.get("platform") == "ios":
+        toolchain = manifest["toolchain"]
+        for name in ("libEGL", "libGLESv2"):
+            verify_ios_framework(sdk / "lib" / f"{name}.framework",
+                                 toolchain["ios_deployment_target"],
+                                 toolchain["iphoneos_sdk"]["version"])
+        if any(not path.startswith(("lib/libEGL.framework/", "lib/libGLESv2.framework/"))
+               for path in declared):
+            raise RuntimeError("iOS SDK must contain only the two frameworks and its manifest")
     if manifest.get("platform") == "android":
         if manifest.get("target_cpu") != "arm64":
             raise RuntimeError("Android SDK currently supports only arm64")
@@ -425,6 +500,38 @@ def self_test() -> int:
             assert "integrity check" in str(error)
         else:
             raise AssertionError("corrupt SDK unexpectedly verified")
+        macos_build = root / "macos-build"
+        macos_build.mkdir()
+        macos_artifacts = ["libEGL.dylib", "libGLESv2.dylib"]
+        for name in macos_artifacts:
+            (macos_build / name).write_bytes(name.encode("ascii"))
+        patches = [{"path": "tools/patches/uniform-precision-relaxed.patch", "sha256": "b" * 64}]
+        toolchain = {
+            "clang": {"path": "/angle/third_party/llvm-build/Release+Asserts/bin/clang++", "version": "clang test"},
+            "xcode": {"version": "26.3", "build": "17C529"},
+            "macos_sdk": {"path": "/test/MacOSX.sdk", "version": "26.2"},
+            "macos_deployment_target": "11.0",
+        }
+        (macos_build / BUILD_MANIFEST).write_text(json.dumps({
+            "schema_version": 1, "angle_commit": commit, "platform": "macos",
+            "target_cpu": "arm64", "configuration": "release",
+            "gn_args": ["is_debug=false"], "artifacts": macos_artifacts,
+            "source_patches": patches, "toolchain": toolchain,
+        }), encoding="utf-8")
+        macos_sdk = package_sdk(macos_build, root / "sdk", False)
+        macos_manifest = verify_sdk(macos_sdk)
+        assert macos_manifest["source_patches"] == patches
+        assert macos_manifest["toolchain"] == toolchain
+        for invalid, expected in (
+            ({**macos_manifest, "source_patches": [{**patches[0], "sha256": "invalid"}]}, "source patch"),
+            ({**macos_manifest, "toolchain": {**toolchain, "xcode": {"version": "26.3"}}}, "xcode"),
+        ):
+            try:
+                verify_build_metadata(invalid)
+            except RuntimeError as error:
+                assert expected in str(error)
+            else:
+                raise AssertionError("invalid build metadata unexpectedly verified")
         android_build = root / "android-build"
         android_build.mkdir()
         from test_android_exports import make_android_elf
@@ -464,6 +571,40 @@ def self_test() -> int:
             assert "arm64 ELF" in str(error)
         else:
             raise AssertionError("non-arm64 Android library unexpectedly packaged")
+        from build_angle import gn_args_for
+        from test_ios_frameworks import make_framework, run_self_tests
+
+        run_self_tests()
+        ios_build = root / "ios-build"
+        ios_build.mkdir()
+        for name in ("libEGL", "libGLESv2"):
+            make_framework(ios_build, name)
+        ios_toolchain = {
+            "clang": toolchain["clang"], "xcode": toolchain["xcode"],
+            "iphoneos_sdk": {"path": "/test/iPhoneOS.sdk", "version": "26.2"},
+            "ios_deployment_target": "14.0",
+        }
+        ios_manifest = {
+            "schema_version": 1, "angle_commit": commit, "platform": "ios",
+            "target_cpu": "arm64", "configuration": "release",
+            "gn_args": list(gn_args_for("ios", "arm64", False)),
+            "artifacts": ["libEGL.framework", "libGLESv2.framework"],
+            "toolchain": ios_toolchain, "source_patches": patches,
+        }
+        (ios_build / BUILD_MANIFEST).write_text(json.dumps(ios_manifest), encoding="utf-8")
+        ios_sdk = package_sdk(ios_build, root / "sdk", False)
+        packaged = verify_sdk(ios_sdk)
+        assert packaged["toolchain"] == ios_toolchain and packaged["source_patches"] == patches
+        assert packaged["runtime_artifacts"] == []
+        assert len(packaged["files"]) == 4
+        for bad in ({**ios_manifest, "target_cpu": "x64"},
+                    {**ios_manifest, "toolchain": {**ios_toolchain, "ios_deployment_target": "18.0"}}):
+            try:
+                verify_build_metadata(bad)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("unsupported iOS metadata unexpectedly verified")
     print("ANGLE SDK packager self-test passed")
     return 0
 

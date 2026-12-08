@@ -14,5 +14,8 @@
 `angle.zip`；两者均由 `.gitignore` 排除，不会进入远端仓库。具体流程见
 [`tools/README.md`](tools/README.md)。
 
-支持 Windows x64、Linux x64、macOS arm64/x64，以及 Android arm64（`arm64-v8a`）。
+支持 Windows x64、Linux x64、macOS arm64/x64，Android arm64（`arm64-v8a`）和 iOS arm64。
+macOS 重编包关闭 uniform 精度链接校验，以兼容 API 19 驱动接受的 shader。
 Android 构建需在 Linux 上执行，命令与集成说明见 [`tools/README.md`](tools/README.md#android-arm64)。
+
+iOS 包使用 Metal 动态 framework，最低 iOS 14.0；仅链接验证，未在设备运行。

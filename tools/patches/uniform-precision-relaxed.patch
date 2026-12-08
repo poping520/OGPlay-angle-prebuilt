@@ -1,0 +1,15 @@
+OGPlay: match API 19 device drivers that accepted mismatched uniform precisions.
+Shardlands 1.1.9 otherwise fails to link u_omniLightColor0 and dereferences a
+NULL material at libmain.so+0x10796e. Keep the upstream override mechanism.
+
+--- a/src/libANGLE/features.h
++++ b/src/libANGLE/features.h
+@@ -33,7 +33,7 @@
+ // ENABLED validate that precision for uniforms match between vertex and fragment shaders
+ // DISABLED allow precision for uniforms to differ between vertex and fragment shaders
+ #if !defined(ANGLE_PROGRAM_LINK_VALIDATE_UNIFORM_PRECISION)
+-#    define ANGLE_PROGRAM_LINK_VALIDATE_UNIFORM_PRECISION 1
++#    define ANGLE_PROGRAM_LINK_VALIDATE_UNIFORM_PRECISION 0
+ #endif
+ 
+ #endif  // LIBANGLE_FEATURES_H_

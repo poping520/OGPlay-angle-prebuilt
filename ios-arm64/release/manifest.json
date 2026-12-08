@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "angle_commit": "c24d9971269a878a221238a5923abdcc933fa2e9",
+  "platform": "ios",
+  "target_cpu": "arm64",
+  "configuration": "release",
+  "gn_args": [
+    "angle_build_tests=false",
+    "angle_enable_cgl=false",
+    "angle_enable_cl=false",
+    "angle_enable_gl=false",
+    "angle_enable_gl_desktop_backend=false",
+    "angle_enable_metal=true",
+    "angle_enable_null=false",
+    "angle_enable_swiftshader=false",
+    "angle_enable_vulkan=false",
+    "angle_enable_wgpu=false",
+    "ios_deployment_target=\"14.0\"",
+    "ios_enable_code_signing=false",
+    "is_clang=true",
+    "is_component_build=false",
+    "is_debug=false",
+    "symbol_level=0",
+    "target_cpu=\"arm64\"",
+    "target_environment=\"device\"",
+    "target_os=\"ios\"",
+    "use_system_xcode=true"
+  ],
+  "runtime_artifacts": [],
+  "shared_headers": "include",
+  "shared_licenses": "licenses",
+  "files": [
+    {
+      "path": "lib/libEGL.framework/Info.plist",
+      "size": 687,
+      "sha256": "08ab7ee61caa728e4c79ddfc219d5efd6a0e34a71d91706923a37976646962ec"
+    },
+    {
+      "path": "lib/libEGL.framework/libEGL",
+      "size": 118352,
+      "sha256": "7eb9e692ab23781edc398100bc24bd0da8197eeb433c52d319c36af169d4a971"
+    },
+    {
+      "path": "lib/libGLESv2.framework/Info.plist",
+      "size": 693,
+      "sha256": "eae2ef81a395b7f0f524134688e028d1073acf52621764eff9bbf5ff20e1aa39"
+    },
+    {
+      "path": "lib/libGLESv2.framework/libGLESv2",
+      "size": 5563272,
+      "sha256": "0d3fb6fcbe1bc9e3a841c0fa27371c3b4c61c104d61a0f7e3db4c7d85052f115"
+    }
+  ],
+  "source_patches": [
+    {
+      "path": "tools/patches/uniform-precision-relaxed.patch",
+      "sha256": "e3b01f918d4cdaf9f8f8e3a78f06d514456e8263e30aff4ff1a33b95165767a3"
+    }
+  ],
+  "toolchain": {
+    "clang": {
+      "path": "/Users/wangkz/IdeaProjects/OGPlay-angle-prebuilt/angle/third_party/llvm-build/Release+Asserts/bin/clang",
+      "version": "clang version 23.0.0git (https://chromium.googlesource.com/a/external/github.com/llvm/llvm-project 53d18800eda3b7407e53366f27ca78e922c6e0db)\nTarget: arm64-apple-darwin24.6.0\nThread model: posix\nInstalledDir: /Users/wangkz/IdeaProjects/OGPlay-angle-prebuilt/angle/third_party/llvm-build/Release+Asserts/bin"
+    },
+    "xcode": {
+      "version": "26.3",
+      "build": "17C529"
+    },
+    "iphoneos_sdk": {
+      "path": "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk",
+      "version": "26.2"
+    },
+    "ios_deployment_target": "14.0"
+  }
+}
